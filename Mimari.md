@@ -1,81 +1,92 @@
-# Mimari
-
 > English: [Architecture](Architecture)
 
-NeuroPest üç işletim sistemi sürecine bölünmüştür; böylece ağır bir beyin simülasyonu masaüstündeki şeffaf katmanı asla dondurmaz.
+## 2.1 Süreçler ve veri akışı
+
+NeuroPest, birlikte çalışan üç süreçtir. Arayüz beyni asla beklemez.
 
 ```mermaid
 flowchart LR
-    subgraph GUI["GUI süreci (PySide6 / Qt)"]
-        APP["app.py<br/>katman · imleç · duvar fiziği"]
-        FLY["fly.py<br/>kinematik · yürüyüş"]
-        MET["metabolism.py<br/>enerji · açlık"]
-        PHE["pheromone.py<br/>koku alanı · antenler"]
-        CTL["control.py · tray.py<br/>kontrol paneli · tepsi"]
-        REN["render.py<br/>vektör sinek · görünümler"]
-    end
-    subgraph SIM["Motor işçi süreci (runner.py)"]
-        BRN["brain.py<br/>uyaran → ateşleme<br/>ateşleme → davranış"]
-        ENG["engine/<br/>LIF: Numba CPU · WebGPU · NumPy ref"]
-        MBL["mushroom.py<br/>değerlik öğrenmesi"]
-        VIS["visual.py · vision.py<br/>retinotopik dedektörler"]
-    end
-    subgraph CAP["Yakalama işçisi (capture.py)"]
-        BLT["GDI BitBlt<br/>480 × 480 gri tonlama"]
-    end
-    APP -- "uyaran yuvaları<br/>(paylaşılan double dizisi)" --> BRN
-    PHE --> APP
-    MET --> APP
-    BRN -- "durum + telemetri<br/>(paylaşılan dizi)" --> APP
-    BLT -- "kare<br/>(paylaşılan bellek)" --> VIS
-    VIS --> BRN
-    BRN <--> ENG
-    BRN <--> MBL
-    APP --> FLY --> REN
+  subgraph GUI["Arayüz süreci (Qt, yaklaşık 60 Hz)"]
+    OV["Saydam, tıklamayı geçiren katman"]
+    PH["Koku alanı ve antenler"]
+    ME["Metabolizma: enerji ve açlık"]
+    FL["Sinek gövdesi: konum, yön, duvarlar"]
+  end
+  subgraph CAP["Yakalama süreci"]
+    BB["GDI BitBlt, sineğin çevresinde 480x480"]
+  end
+  subgraph ENG["Motor işçi süreci (4 ms parçalar)"]
+    EN["Duyusal kodlama: Poisson sürücü"]
+    NET[("LIF ağı, 15 bin ile 138 bin nöron")]
+    RD["Okuma: 80 ms yumuşatılmış DN hızları ve GF spike olayı"]
+    SM["Durum makinesi"]
+    MB["Mantar cisim değer katmanı, 50 ms adım"]
+    EY["Görme dedektörleri, 20 ms kareler"]
+  end
+  OV --> FL
+  PH --> EN
+  ME --> EN
+  FL -->|"poz, imleç, zaman damgası"| EN
+  BB -->|"paylaşımlı bellek"| EY
+  EY --> EN
+  EN --> NET --> RD --> SM
+  SM -->|"durum, yön, telemetri"| FL
+  RD --> MB
+  MB -->|"valence"| EN
 ```
 
-## Neden ayrı süreçler
-
-| Süreç | Sahip olduğu | Diğerleriyle nasıl konuşur |
+| Parça | Nerede | Bilgi |
 |---|---|---|
-| **GUI** | Qt olay döngüsü, şeffaf katman, imleç örnekleme, sinek fiziği, açlık, koku alanı, kontrol paneli, tepsi | Girdi yuvalarından oluşan paylaşılan bir double dizisi (son değer kazanır) ve telemetri için bir dizi |
-| **Motor işçisi** | Beyin: uyaran kodlama, LIF motoru, Mantar Gövdesi, görme sürücüsü, motor çözümleme | Paylaşılan diziler; duvar saatine göre kendi hızını ayarlar |
-| **Yakalama işçisi** | Ekran yakalama (yalnızca *Screen Capture Vision* açıkken) | Kilitsiz paylaşılan bellek karesi + üst veri |
+| Katman (overlay) | `neuropest/app.py` | Çerçevesiz, yarı saydam, tıklamayı geçiren, hep üstte; Windows onu tam ekran uygulama sanıp görev çubuğunu geri plana atmasın diye 1 px içeri alınmıştır (v0.5.2'de düzeltildi). `SetWindowDisplayAffinity(0x11)` ile ekran yakalamadan dışlanır, yani sinek kendini görmez. |
+| Tik | `app.py` `Overlay.tick` | 16 ms zamanlayıcı; fizik `dt`'si 50 ms ile sınırlı. |
+| İşçiye girdi | `runner.py` | 28 double'lık paylaşımlı dizi, *son değer kazanır*. Her kare bir `perf_counter` damgası taşır; imlecin yaklaşma hızını işçi kendisi ölçer. |
+| İşçiden çıktı | `runner.py` | 36 double'lık paylaşımlı dizi: durum indeksi, DN hızları, valence, dopamin, gerçek zaman çarpanı, CPU, gecikme. |
+| Parça boyu | `runner.py` | 4 ms (CPU) ya da 12 ms (GPU: bir geri okuma boyuttan bağımsız yaklaşık 1 ms tutar). |
+| Hızlanma | `runner.py` | Duvar saatine bağlı; devre fazla ağırsa geride kalır, `lag_ms` bildirir ve 0,25 sn'yi aşan birikimi atar (yetişmek yerine ağır çekim). |
+| Yeniden başlatma | `runner.py` | Devre, boyut, `dt` ya da donanım değişince işçi yardımcı iş parçacığında değiştirilir; her başlangıç yeni paylaşımlı diziler alır. |
+| Yakalama | `capture.py` | Kendi süreci, kilitsiz paylaşımlı bellek; sahne değişirken 8 fps, durağanken 2 fps; kare başına ≈5 ms; monitör başına DPI farkında. |
+| Kontrol penceresi | `control.py` | Yedi sayfa: Live Telemetry, Behaviour, Visual Input, Pheromones & Odor, Circuit & Hardware, Appearance, Learning & Memory. |
 
-İşçi duvar saatine göre hızını ayarlar. Devre makine için fazla ağırsa geride kalır ve telemetride `lag_ms` ile `rt` (gerçek zaman çarpanı) değerlerini bildirir; arayüz kilitlenmek yerine sinek ağır çekimde hareket eder.
+## 2.2 Modüller
 
-## Modül haritası
-
-| Modül | Rol |
+| Modül | Rolü |
 |---|---|
-| `app.py` | Katman penceresi, kare başı döngü, duvardan sekme, beslenme, GUI ↔ işçi bağlantısı |
-| `brain.py` | `BrainSpec` uyaran→hız eşlemeleri, adlandırılmış nöron gruplarına Poisson sürücü, davranış durum makinesi |
-| `engine/` | `LIFEngine` (olay güdümlü Numba), `ReferenceEngine` (yoğun NumPy referansı), `WGPUEngine` (WebGPU) |
-| `flywire.py` | Konnektom yükleyici, önem sıralaması, indirgenmiş katmanlar, simetrileştirme |
-| `mushroom.py` | Dopamin kapılı plastisiteyle Kenyon hücreleri → MBON (RL katmanı) |
-| `vision.py` / `visual.py` / `eyebuild.py` | Huni görüşü, retinotopik dedektörler, projeksiyon nöronu alıcı alanları |
-| `capture.py` | Yalıtılmış ekran yakalama işçisi |
-| `metabolism.py` | Enerji bütçesi ve açlık dürtüsü |
-| `pheromone.py` | Koku kaynakları, imleç kokusu, çift anten örnekleme |
-| `fly.py` · `render.py` · `theme.py` | Kinematik ve ekran kenarı fiziği, prosedürel sprite ve görünümler, koyu arayüz teması |
-| `states.py` | Davranış durumu sabitleri (sona ekle, sırayı bozma: işçi *indeksi* geçirir) |
+| `brain.py` | Yapıştırıcı: uyaran → adlandırılmış gruplara Poisson sürücü; spike'lar → hızlar → davranış durumu. `BrainSpec` (devre başına kazanç ve eşikler), uyarılma, valence kancaları ve V_motor burada. |
+| `flywire.py` | FlyWire yükleyici, adlandırılmış nöron grupları, ilgililik sıralaması, katmanlar (tier), sağ-sol simetrileştirme. |
+| `engine/` | `LIFEngine` (olay tabanlı Numba CPU), `ReferenceEngine` (yoğun NumPy, test kâhini), `WGPUEngine` (WebGPU), `Network`, `LIFParams`. |
+| `vision.py`, `visual.py`, `visionparams.py`, `eyebuild.py`, `capture.py` | Görsel ön uç ([§6](Görme)). |
+| `mushroom.py` | Öğrenme katmanı ([§9](Pekiştirmeli-Öğrenme)): rastgele model ve gerçek kablolama modeli. |
+| `metabolism.py`, `pheromone.py` | Açlık ([§7](Açlık-ve-Metabolizma)) ve koku alanı ([§8](Feromon-ve-Koku)). |
+| `fly.py` | Kinematik, duvar fiziği, çok monitörlü oyun alanı. |
+| `render.py`, `theme.py`, `tray.py`, `mb_view3d.py`, `mb_geometry.py` | Sprite ve kostümler, arayüz teması, tepsi simgesi, 3B mantar cisim görüntüleyici. |
+| `toy_circuit.py` | Bağlantı haritası kurulu değilken kullanılan, elle kurulmuş 146 nöronluk yedek (LOOM 40, VIS 40, GF 6, WALK 30, REST 30). |
 
-## Davranış durumları ve öncelik
+## 2.3 Veri hattı
 
-Üst durumlar alt durumları anında keser; geçişlerde titremeyi önlemek için asgari süre ve histerezis vardır.
+Ham dosyalar (git'te yok): Shiu ve ark. paketlemesinden `Connectivity_783.parquet` (100,8 MB) ve
+`Completeness_783.csv`, ayrıca `Supplemental_file1_neuron_annotations.tsv` (Schlegel ve ark.).
+`tools/build_flywire.py`, `data/circuits/flywire_v783.npz` (≈125 MB) ve katman başına önbellek yazar; `build_eye.py`,
+`build_mushroom.py`, `fidelity.py` göz, mantar cisim ve katman tablolarını yazar. Paketlenmiş Windows uygulaması ilk
+açılışta bağlantı haritasını indirip kurar (yaklaşık 135 MB). Katman başına `.npz` dosyaları, tam önbellekten
+kesmek için gereken 0,8 sn yerine yaklaşık 20 ms'de yüklenir. **[ÖLÇÜLDÜ]**, `53f1d0d` kaydı.
 
-1. **FLY** (kaçış kalkışı)
-2. **RETREAT** (geri yürüme)
-3. **FREEZE**
-4. **GROOM**
-5. **WALK** / **STAND**
+## 2.4 Yazılım yığını
 
-## Devre seçenekleri
+Python 3.13 (sabitlendi: tüm Numba ölçümleri onda alındı), PySide6, NumPy/SciPy, Numba, `wgpu`; `uv` ile kurulur;
+Windows sürümü için PyInstaller; CI, pytest takımını Windows'ta koşar. Kod lisansı PolyForm Noncommercial 1.0.0;
+FlyWire verisi **CC BY-NC 4.0** (önceki bir README CC BY 4.0 yazıyordu, `bb00fea`'da düzeltildi).
 
-- **Oyuncak devre** (146 nöron): elle kurulmuş, her yerde çalışır, indirme gerekmez.
-- **FlyWire v783 katmanları**: 138.639 nöronluk konnektom, etkinlik sıralamasındaki ilk *N* nörona indirgenir. Varsayılan **15.000 nöron**dur ve tam beyne çok yakındır ([ayrıntı](Katmanlar#indirgenmiş-konnektom-katmanları)).
-- **Hesaplama**: Auto / CPU / GPU. *Auto*, 50.000+ nöronluk devreleri GPU'ya verir, küçükleri CPU'da tutar.
 
-![Devre ve donanım ayarları](images/ui-circuit.png)
+## Ekran görüntüleri
 
-*Kontrol paneli, sahte bir motorla ekran dışında çizildi: sayılar yer tutucudur, yerleşim gerçektir.*
+![Canlı telemetri sayfası](images/ui-live-telemetry.png)
+
+*Kontrol paneli sahte bir motorla ekran dışında çizildi: yerleşim gerçek, sayılar yer tutucudur.*
+
+![Devre ve donanım sayfası](images/ui-circuit.png)
+
+*Kontrol paneli sahte bir motorla ekran dışında çizildi: yerleşim gerçek, sayılar yer tutucudur.*
+
+![Tepsi menüsü](images/ui-tray-menu.png)
+
+*Tepsi menüsü.*

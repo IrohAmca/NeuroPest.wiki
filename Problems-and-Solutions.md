@@ -1,60 +1,69 @@
-# Problems and Solutions
+> Türkçe: [Sorunlar ve Çözümler](Sorunlar-ve-Çözümler)
 
-Building a pet out of a real connectome means running into the places where biology, physics and a desktop computer disagree. This page lists the problems we hit, what caused them, and what we changed.
+## 10. Problems encountered and what we did
 
-> **Status:** this is the first pass, assembled from the README, module docstrings and commit history. The detailed investigation write-up is merged in once it is ready; items are grouped by subsystem.
+Status at `94a2925`. Evidence in parentheses is a commit, a table in the repository, or a project note.
 
-## Performance and fidelity
+### 10.1 Circuit and engine
 
-| Problem | Cause | Solution | Where |
-|---|---|---|---|
-| The full connectome runs at only ×2.5 real time on average, ×0.4 in the worst case, on one CPU core | 138,639 neurons and 15.1 M synapses is too much for a background desktop app | **Relevance-ranked reduced tiers.** Silent neurons are pruned; the 15,000-neuron tier keeps r = 0.999 against the full brain (takeoff error 0.6 %) at ×11 average speed | [Neural Layers](Neural-Layers#reduced-connectome-tiers), `tools/fidelity.py` |
-| Heavy circuits froze the overlay | Simulation shared the GUI event loop | Brain runs in its own **worker process**; GUI and worker exchange state through shared arrays; the worker reports `lag_ms` / `rt` instead of blocking | [Architecture](Architecture) |
-| Dense visual input overwhelms the CPU engine (×0.2–0.3 at 100 % retina, 100 Hz) | Event-driven cost scales with spikes | **WebGPU engine** (Vulkan / Metal / DirectX, no CUDA); *Auto* uses it from 50,000 neurons | [Neural Layers](Neural-Layers#simulation-engines) |
-| Screen capture stalled the app | Capturing and converting 480 × 480 pixels on the GUI thread | Isolated **capture subprocess** with zero-lock shared memory; 8 fps when moving, 2 fps when static | [Vision](Vision#capture-pipeline) |
+| # | Problem | Cause | What we did | Status |
+|---|---|---|---|---|
+| 1 | The 2,000-neuron circuit stopped being faithful once retreat and steering were added (MDN error 66 %) | Active circuit grew with more input families | Ranked tiers over all families and mixtures; 15,000 became the default (`b243e15`) | FIXED |
+| 2 | Take-off was slow when read as a smoothed rate | Real take-off is triggered by one or two GF spikes | Read 2 GF spikes in 10 ms as an event; rate kept as exit and second path: 16 → 8 ms at 20 /s (`72ce151`) | FIXED |
+| 3 | Worker restart and cold start were slow (about 7 s, then 3.4 s) | Eager pandas/scipy imports; the full cache cut per tier each time | Lazy pandas/scipy imports (`d781c52`: about 7 s down to 3.4 s); per-tier `.npz` cache tied to the full cache by size and mtime and a non-blocking restart (`53f1d0d`) | FIXED |
+| 4 | Which integration step? Finer is slow, coarser distorts grooming and steering | Accuracy/speed trade-off | `dt` sweep over 0.1, 0.5 and 1 ms: 0.5 kept; 1 ms ruins grooming (`ef2e3b8`) | DECIDED |
+| 5 | Engine reseeds on every call, so seeds `s` and `s+1` replay the same random numbers shifted by 4 ms | `np.random.seed(seed)` inside `_advance`, seed incremented per call | Research probes use seeds spaced by 1,000,003. `tools/latency.py --seeds 8` still uses 0…7: its spread is too narrow | **OPEN** |
 
-## Motor decoding and behavior
+### 10.2 Vision
 
-| Problem | Cause | Solution | Where |
-|---|---|---|---|
-| Takeoff took 16 ms, slow for a startle | Takeoff was read from a smoothed firing rate, while the real Giant Fiber needs only one or two spikes | Decode takeoff as an **event**: two GF spikes within 10 ms switch to `FLY`; the smoothed rate only serves as the exit condition. Latency 8 ms at 20/s expansion | `brain.py`, `tools/latency.py` |
-| No neuron in the model represents freezing | Freezing has no identified single command neuron | An **engineered rule**: looming above 0.7/s without escape or retreat freezes the fly for ≥ 1.2 s; documented as a rule, not biology | `BrainSpec.freeze_on` |
-| The fly turned left much more readily than right | FlyWire is a single brain with real left/right asymmetry | Optional **hemispheric symmetrization** (weight and sign averaging) and a note in the Circuit tab | `flywire.py`, `lif_wgpu.py` |
-| Retreat had no clean sensory driver | The sensory input that drives MDN under looming is still uncertain | **LPC1 is used as a functional surrogate**, and marked as such; re-probed in the full brain | `tools/probe_retreat.py`, `tools/probe_inputs.py` |
-| Food approach and predator avoidance compete for the same motor pathways | A cursor that carries food scent also looms | Food odor **suppresses looming escape and retreat** while the fly is approaching food; satiated flies keep normal predator avoidance | `brain.py` |
+| # | Problem | Cause | What we did | Status |
+|---|---|---|---|---|
+| 6 | A spiking optic lobe saw neither looming nor motion | Graded cells have no tuning in raw LIF | Two retinotopic detectors, connectome receptive fields (`f8a4ac2`; `tools/vision_experiment.py`) | FIXED (design) |
+| 7 | The fly's own walking looked like looming; GUI divided by a clamped frame time so a 200 ms stall made a 4× false speed | Wrong divisor; previous cursor position measured from the old fly position | Closing speed measured in the worker from stamped samples; scene change measured from the current pose; gaps over 250 ms ignored (`f8a4ac2`, `18be48d`) | FIXED |
+| 8 | A cursor that rested near the fly then left produced a false retreat | 2 s luminance baseline left a bright footprint | 8 s baseline (`vision_calibrate.py`) | FIXED |
+| 9 | With the eye raised the pet did not flee at all | A 30 px disc seen from 250 px up spans less than a column | Disc grows with eye height, gain scaled back (`833cdb4`), then an eye-level disc independent of height (`18be48d`) | FIXED |
+| 10 | LPC1 is a poor biological stand-in for the retreat input | Probed: LC16 works but needs ≥ 100 Hz | Kept LPC1, labelled **PLACEHOLDER**, raw tables committed (`b6ac149`) | MITIGATED |
+| 11 | Screen events inflated 6–25× | The same capture frame pair was re-used every 20 ms and the change divided by 0.02 s | Detector counts a capture change once, with the real interval (`runner._Eye._frame`) | FIXED, but see 12b |
+| 12 | Cursor on a captured frame was a flat disc with uncalibrated gains: at 400 px/s only 2 of 16 trials fled | Sphere gains used with a plane-disc drawing | Composite the eye-level sphere on the sampled columns (B2): 16 of 16 flee, same as without capture | FIXED |
+| 12b | On a *static* screen (2 fps) the first changed frame arrives 0.5 s later and only 0.02/0.5 = **4 %** of the change is counted: a window or notification opening on a still screen produces no reaction | Over-correction of problem 11 | One-line fix proposed (cap the interval at one active frame); not applied. Whole-window changes then flee, notifications freeze or retreat | **OPEN** |
 
-## Vision
+### 10.3 Behaviour
 
-| Problem | Cause | Solution | Where |
-|---|---|---|---|
-| A spiking optic lobe did not respond selectively to looming or motion | Image-driven lamina input to the full simulated optic lobe produced no looming selectivity | Replace the optic lobe with **two retinotopic detectors** (expansion, small object) whose outputs drive the real projection neurons through connectome receptive fields | `tools/vision_experiment.py`, `vision.py` |
-| Cursor response depended on eye height | The cursor was a disc lying on the screen plane, seen through the funnel | New default **sphere cursor model**: a dark disc at eye level, expansion = v / d regardless of height. The plane model is kept for real screen content | `visual.py`, `VisionParams.cursor_model` |
-| Calibration results did not carry over to the app | The first calibration tool re-implemented the drive with its own gains | `vision_calibrate.py` now runs the **real `VisionDrive`** | `tools/vision_calibrate.py` |
-| The fly saw itself in the screenshot and mistook its own sprite for a predator | The overlay is part of the desktop | `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` hides the overlay from the capture | `capture.py` |
-| The fly's own walking looked like looming | Whole-scene change is not necessarily an object expanding | Scene change is measured at the **current pose** | `vision.py` |
-| How to split looming between LPLC2 and LC4 | Both are looming-sensitive projection neurons, but they are not redundant | **LPLC2 reads angular size, LC4 expansion speed**; the change was reverted once and re-applied in a later PR | PRs on `feat/vision-lc4-lplc2` |
+| # | Problem | Cause | What we did | Status |
+|---|---|---|---|---|
+| 13 | Left circling on a static desktop (−100 °/s) | AOTU041 → AOTU025 asymmetry ([§5.3](Behavior#53-the-left-bias-finding-cause-fixes)) and a static-contrast small-object channel | A1 temporal channel; A2 symmetric option; A3 filter | FIXED / default stays individual |
+| 14 | The A3 filter (α = 0.8) stopped the pet visiting a stationary cursor (0 of 12 vs 6 of 12) | A sustained command was cut by 80 % | α lowered to 0.4 in `0501ef8`; **not re-measured** (the audit measured 0.2, 0.3, 0.5, 0.8: ≤ 0.2 matched the old behaviour) | MITIGATED |
+| 15 | Walk / stop was a 0.6 s metronome at the default | One DNp09 spike moved an 80 ms mean over a 3 Hz threshold; 600 ms dwell set the rhythm | C1: 400 ms mean with 3.5 / 2.0 Hz hysteresis. Over-corrected: at the default 0.65 the fly never stops (100 % walking); useful window is only 0.54–0.60; 0.50 → never walks | **OPEN** |
+| 16 | Groom blocked retreat | Priority order | Retreat above groom (`4f6d47a`) | FIXED |
+| 17 | The "flee from the cursor" rule was removed (`0501ef8`), so flight direction follows DNa02 and the heading | LC10 also steers the fly toward the cursor | Approach from the front: flight path deviates 176° from "directly away" on average; 94° from the side; 4° from behind. **README still says escape is directed opposite to the cursor: stale.** Design rule vs reading DNp02/DNp11 is a pending decision (DNp02 fires on the same side as the stimulus, r = +0.84, but only 0–13 spikes by decision time) | **OPEN** |
+| 18 | Food-directed "voluntary" flight misses the food | It runs through the Giant Fiber (about 40–45 Hz, 5–6 spikes), starts about 110–150 px from the food and lands 580–775 px away from it; 4 of 4 trials did not eat in 20 s | Documented; proposal: a GF-free long mode | **OPEN** |
+| 19 | Default settings: no escape from the cursor (0 / 18) | Cursor "attract" mode zeroes closing speed; odor × hunger > 0.05 zeroes looming, retreat and freeze | Documented; proposals: default cursor "none", graded suppression | **OPEN** |
+| 20 | Wall impact "pain" teaches fear of the cursor and does not retreat the fly | One 16 ms frame at 16 Hz into LPC1 never lifts MDN over threshold; the same impact goes straight to PPL1 | Documented | **OPEN** |
+| 21 | Odor direction does not emerge from the model ([§8.5](Pheromone-and-Olfaction#85-can-odor-direction-come-from-the-model-a-negative-result)) | No adaptation, depression or inhibitory gain control in the neuron model | Odor steering injected into LC10 | **OPEN** |
 
-## Learning
+### 10.4 Platform and release
 
-| Problem | Cause | Solution | Where |
-|---|---|---|---|
-| The connectome cannot learn | The FlyWire circuit has no plasticity or neuromodulation | A **designed Mushroom Body layer** on top of the spikes, with dopamine-gated KC→MBON plasticity; only its valence is fed back | [Reinforcement Learning](Reinforcement-Learning) |
-| A learned cue should stop teaching once it is predicted | Naive reward learning keeps strengthening | **Dopamine as prediction error** (reinforcement − valence) plus **extinction** when the expected outcome does not arrive | `mushroom.py` |
-| Reward should depend on internal state | A satiated fly gains nothing from food | Reward is **gated by hunger** (Krashes et al. 2009) | [Hunger and Metabolism](Hunger-and-Metabolism) |
-| A learned memory should survive a restart | Plasticity weights live in RAM | Weights are persisted to `data/memory/fly_memory.npz`, with a *Reset Memory* button | `mushroom.py`, `preferences.py` |
+| # | Problem | What we did |
+|---|---|---|
+| 22 | The fly could sit under the Windows taskbar | Use each monitor's available area (`29b5a05`) |
+| 23 | The overlay, spanning the whole desktop, made Windows treat it as fullscreen and demote the taskbar; maximised windows slid under it | Inset the overlay by 1 px (`462f3b8`, v0.5.2) |
+| 24 | Windows file-locking broke atomic preference writes | Retry with back-off and a direct-write fallback (`6d214d3`) |
+| 25 | README said CC BY 4.0 for FlyWire data and a hash-fetch recipe that GitHub refuses | Corrected to CC BY-NC 4.0 with a shallow-clone recipe checked by `git hash-object` (`bb00fea`) |
+| 26 | Numba timings drifted between Python versions | Pinned Python 3.13 (`3f4e827`) |
+| 27 | Packaged exe could not find the connectome or the eye files | Dynamic circuit discovery in the spec, first-launch connectome pre-fetch, tracked eye/field files (`e4b2823`, `1f74496`) |
+| 28 | Display scale other than 100 % drew the fly in the wrong place (reported at `741f35a`) | Later commits switch to physical desktop coordinates and per-monitor DPI awareness (`e2db5c2`, `app.main`); **not re-verified** for this document |
 
-## Desktop integration
+## 11. Open questions and decisions pending
 
-| Problem | Cause | Solution | Where |
-|---|---|---|---|
-| Fly body or wings poked past the screen edge | No margin between center and bezel | A **strict 2 px safety margin** and elastic bounce; the bounce keeps pure physical reflection (no artificial deflection). Each wall hit injects a nociceptive PPL1 pulse, so the fly learns to avoid borders | `fly.py` |
-| Multi-monitor setups and negative coordinates | Virtual screen offsets, per-monitor DPI | Screen boxes with portal boundaries and per-monitor DPI awareness | `fly.py`, `capture.py` |
-| Preferences failed to save on Windows | File locking | Retry with a direct-write fallback | `preferences.py` |
-| The overlay demoted the taskbar | Window flags of the overlay | Overlay fix shipped in v0.5.2 | `app.py` |
-
-## Data and safety
-
-| Problem | Cause | Solution | Where |
-|---|---|---|---|
-| A pickle file ships with the upstream data | `pickle` can execute arbitrary code on load | `sez_neurons.pickle` is **deliberately not used**; it is not needed for circuit construction | README |
-| Hundreds of MB of data cannot live in git | Raw parquet and circuits are large | Data is git-ignored; a **one-click setup dialog** and `neuropest-download` fetch and verify files (git blob SHA-1 table in the README) | `data_manager.py` |
+| Topic | State | Where it matters |
+|---|---|---|
+| Should the default pet be startled by the cursor or chase it? | Open; audit recommendation: startled, odor/food mode optional | [§8.4](Pheromone-and-Olfaction#84-the-escape-gate-and-its-footprint), [§9.7](Reinforcement-Learning#97-what-the-audit-found-about-learning) |
+| Escape direction: a labelled design rule or read from DNp02/DNp11? | Open | [§10](Problems-and-Solutions#10-problems-encountered-and-what-we-did) problem 17 |
+| Wall contact as pain? | Open; audit recommendation: remove or make mechanical only | [§9.7](Reinforcement-Learning#97-what-the-audit-found-about-learning) |
+| Walk / stop: smooth slider, long-tailed bout lengths, a connectome stop path (FG/BB neurons of Sapkal et al. 2024, ids not verified) | Open | [§10](Problems-and-Solutions#10-problems-encountered-and-what-we-did) problem 15 |
+| Voluntary flight without the Giant Fiber | Open | [§10](Problems-and-Solutions#10-problems-encountered-and-what-we-did) problem 18 |
+| Odor direction from the model: adaptation, depression, gain control in both engines | Research task, outcome uncertain; would force re-calibration of GF/MDN/DNa02 | [§8.5](Pheromone-and-Olfaction#85-can-odor-direction-come-from-the-model-a-negative-result) |
+| Retreat input: LPC1 placeholder vs an LC16 detector | Open | [§6.7](Vision#67-the-retreat-input-is-a-placeholder) |
+| Fidelity for symmetric tiers | `fidelity.py` not run for them | [§5.3](Behavior#53-the-left-bias-finding-cause-fixes) |
+| Speed scale: 70 px/s walking is about 4–5 mm/s if 40 px ≈ 2.5 mm; real flies walk at 10–30 mm/s | A choice for a pet; the owner was asked | [§5.2](Behavior#52-kinematics) |
+| Unused or stale pieces | `BrainSpec.min_fly_ms`; `spawn_random_sources(attract_ratio=…)` call in `app.py` would raise `TypeError` (rare path); `neuropest-download` mushroom step message; README escape-direction line; REFERENCES.md reset potential (−55 mV, the code uses −52 mV) and the file `engine/lif.py` (now `lif_numba.py`); pheromone page says "18 px" border, the code uses 30 px × scale | cleanup |

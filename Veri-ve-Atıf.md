@@ -49,3 +49,51 @@ Davranış ve devre eşlemeleri:
 | Dopamin belleğinin açlıkla kapılanması | Krashes *ve ark.* 2009, *Cell* 139:416–427 |
 
 BibTeX'li tam kaynakça [REFERENCES.md](https://github.com/IrohAmca/NeuroPest/blob/main/REFERENCES.md) dosyasındadır; yazılım atıf üst verisi [CITATION.cff](https://github.com/IrohAmca/NeuroPest/blob/main/CITATION.cff) içindedir.
+
+<!-- generated-from-findings -->
+
+## 12. Sayıları yeniden üretmek
+
+```bash
+uv sync
+uv run neuropest-download                          # bağlantı haritası (~135 MB) ve kurulumlar
+uv run python tools/fidelity.py                    # tiers.json (≈5 dk)
+uv run python tools/fidelity.py 5000 15000 30000 --dt 0.1 0.5 1.0   # zaman adımı çalışması
+uv run python tools/fidelity.py --image            # görüntü sürücülü kontrol
+uv run python tools/probe_retreat.py               # hangi VPN tipleri MDN'yi sürer
+uv run python tools/probe_escape.py                # DNp02/DNp11 ve yön
+uv run python tools/vision_calibrate.py --grid     # sahne -> davranış kalibrasyonu
+uv run python tools/vision_experiment.py           # spike'lı optik lob (olumsuz sonuç)
+uv run python tools/latency.py --seeds 8           # kalkış gecikmesi (tohum çekincesine bakın)
+uv run python tools/probe_mb_vision.py             # sinek imleci görüntüden öğreniyor mu?
+uv run pytest                                      # 176 test fonksiyonu
+```
+
+Kaydedilmiş tablolar için donanım: `data/probes/` içindeki `fidelity_*` ve `steer_symmetry` tablolarında makine
+sütunu vardır: Linux Xeon @ 2,10 GHz (yalnız CPU); `tiers.json` hız sütunları ve GPU tablosu bakımcının Windows
+makinelerinden gelir (README: i5-10300H, GTX 1650, Intel UHD).
+
+**Bu belgenin sınırları.** Bunun için simülatörü çalıştırmadık; tüm sayılar deponun tablolarından, araç
+açıklamalarından ve proje araştırma notlarından alıntılanmıştır; devre sayıları depodaki `.npz` dosyalarından
+okundu. Araştırma notlarındaki deneyler bulutta, Windows yakalaması, Qt çizimi, DPI ya da gerçek zamanlama olmadan
+Linux'ta koşuldu.
+
+## Ek B. Kaynaklar
+
+**Depo.** `neuropest/brain.py`, `flywire.py`, `fly.py`, `vision.py`, `visual.py`, `visionparams.py`, `eyebuild.py`,
+`mushroom.py`, `metabolism.py`, `pheromone.py`, `runner.py`, `app.py`, `preferences.py`, `engine/*`; `tools/*`;
+`data/probes/*.csv`; `data/circuits/tiers.json`; `README.md` (güncel ve `741f35a`'daki), `REFERENCES.md`,
+`VERSIONING.md`; git geçmişi (kayıt özetleri metin içinde).
+
+**Proje araştırma notları.** Proje kitaplığında `neuropest/davranis-arastirmasi.md` (2026-10-04),
+`agy-kontrol-741f35a.md` (2026-10-04), `inceleme-rapor.md` (2026-10-03), `motor-asamalari-inceleme.md` (2026-10-07);
+ölçüm betikleri ve ham çıktılar `neuropest/*-probes/` altında.
+
+**Projenin andığı literatür** (tam atıflar ve DOI'ler `REFERENCES.md`'de): Dorkenwald ve ark. 2024 ile Schlegel ve ark.
+2024 (FlyWire bağlantı haritası ve hücre tipleri); Shiu ve ark. 2024 (LIF modeli); Card ve Dickinson 2008; von Reyn ve
+ark. 2014, 2017; Ache ve ark. 2019 (kaçış ve Giant Fiber); Bidaye ve ark. 2014, 2020 (MDN, P9); Rayshubskiy ve ark.
+2025 (DNa02); Hampel ve ark. 2015 (temizlenme); Zacarias ve ark. 2018 (donma); Gibson ve ark. 2015 (savunma
+uyarılması); Aso ve ark. 2014, Hige ve ark. 2015, Li ve ark. 2020 (mantar cisim); Krashes ve ark. 2009 (açlık
+kapısı); Isaacson ve ark. 2023 ile Sen ve ark. 2017 (LPC1, LC16 ve MDN); Buchanan ve ark. 2015 ile Linneweber ve ark.
+2020 (bireysellik); Olsen ve Wilson 2008 ile Álvarez-Salvado ve ark. 2018 (koku). Veri lisansı: FlyWire sürüm verisi
+CC BY-NC 4.0 (flywire.ai/guidelines).

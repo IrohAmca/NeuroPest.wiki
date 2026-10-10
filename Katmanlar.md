@@ -1,79 +1,91 @@
-# Katmanlar
-
 > English: [Neural Layers](Neural-Layers)
 
-Beyin, üst üste dizilmiş katmanlardan oluşur. Her katman yalnızca komşusuyla konuşur; bu da her parçanın tek başına test edilebilmesini sağlar.
+## 3.1 Katman pastası
+
+| Katman | Ne olur | Doğası |
+|---|---|---|
+| **K0 Dünya** | İmleç konumu ve hızı, ekran pikselleri, koku alanı, monitör kenarları, enerji deposu | ortam |
+| **K1 Duyusal kodlama** | Dünya büyüklükleri → *adlandırılmış nöron grupları* üzerinde Poisson spike hızları (ya da görüntü dedektörlerinden zorlanmış hızlar) | **[TASARIM]** kazançlar ve sınırlar |
+| **K2 Bağlantı haritası** | LIF spike'lı ağ, FlyWire v783 kablolaması, işaretli ağırlık = işaret × sinaps sayısı × 0,275 mV | **[BAĞLANTI]** |
+| **K3 Okuma** | Çapa inen nöronların spike sayıları → 80 ms üstel yumuşatılmış hızlar; GF spike'ları ayrıca 10 ms'lik olay penceresinde tutulur | **[TASARIM]** eşikler |
+| **K4 Karar** | Öncelikli durum makinesi, histerezis ve asgari bekleme süreleri | **[TASARIM]** |
+| **K5 Gövde** | Duruma göre hız, DNa02 farkından dönüş, duvar fiziği | **[TASARIM]** |
+| **K6 Düzenleyiciler** | Mantar cisim valence'ı, savunma uyarılması, açlık kapıları, V_motor okuması | **[TASARIM]** |
+
+K6 motor komutlarını doğrudan yazmaz. K1'in *girdilerini* ölçekler ya da kapatır (ürkeklik, yürüme sürücüsü, yönlendirme
+kazancı ve işareti); aşağıdaki "köprüler" bu yüzden bağlantı haritasından hesaplanmış kalır.
+
+## 3.2 Girdi grupları (K1 → K2)
+
+Gruplar `flywire.make_groups` içinde anotasyon tablosundan kurulur. Sayılar, depodaki ölçüm tablolarından, tam
+bağlantı haritasındaki hücre sayılarıdır.
+
+| Grup | FlyWire hücreleri | n | Sürücü (imleç kipi, `FLYWIRE` spec) |
+|---|---|---:|---|
+| `LOOM` | LPLC2 ∪ LC4 | 210 + 104 | `min(150, 3,0 × genişleme)` Hz; genişleme = yaklaşma hızı / max(mesafe, 30 px) × ürkeklik |
+| `RETREAT_IN` | LPC1 **[YER TUTUCU]** | 164 | `min(20, 8,0 × genişleme + 8 × alarm kokusu)` Hz; duvar çarpması 16 Hz × çarpma verir |
+| `LC10_L`, `LC10_R` | LC10a, LC10c-2, LC10d, tarafa göre | 263 / 260 | `20 Hz × (1 − mesafe/700 px)`, `sin(yön)` ile bölünür, × \|valence kazancı\|, artı koku yönlendirmesi |
+| `TOUCH_L`, `TOUCH_R` | baş kılları `BM_*` (tat hariç) + Johnston organı C/E | tarafa göre | `120 Hz × dokunma`, yön tarafına |
+| `WALK` akımı | DNp09 (P9) | 4 | Poisson akım olayları, `650 Hz × yürüme eğilimi`, her biri 3 mV |
+
+Görüntü kipinde ilk üç grup dedektör çıktılarıyla sürülür ([§6](Görme)).
+
+## 3.3 Okuma grupları (K2 → K3)
+
+| Ad | Hücreler | Kullanım |
+|---|---|---|
+| `GF` | DNp01, Giant Fiber (2 nöron) | kalkış |
+| `MDN` | MDN, "moonwalker" | geri yürüme |
+| `DNa02_L/R` | DNa02 (her yanda bir nöron) | yönlendirme: `steer = DNa02_R − DNa02_L` |
+| `WALK` | DNp09 (P9, 4 nöron) | yürüme kararı, 400 ms yumuşatılmış |
+| `GROOM` | DNg62 (aDN1), DNge078 (aDN2) | temizlenme |
+| `DNa01_L/R` | DNa01 | yalnız sıralama çapası; **hiçbir testte ateşlemez** |
+
+## 3.4 Dört köprü
 
 ```mermaid
-flowchart TB
-    L0["<b>0 · Dünya</b><br/>imleç konumu ve hızı · ekran pikselleri · yemek kokusu · duvarlar · açlık"]
-    L1["<b>1 · Duyusal kodlama</b> (brain.py, visual.py)<br/>uyaran → adlandırılmış nöron gruplarında Poisson hızları"]
-    L2["<b>2 · Projeksiyon nöronları</b><br/>LPLC2 · LC4 · LPC1 · LC10 · BM_* / JO-C/E · koku"]
-    L3["<b>3 · Konnektom</b> (engine/)<br/>FlyWire v783 LIF ağı, varsayılan 15 bin nöronluk katman"]
-    L4["<b>4 · İnen nöronlar</b><br/>DNp01 GF · MDN · DNa02 · DNp09 · aDN1/aDN2"]
-    L5["<b>5 · Davranış durum makinesi</b> (brain.py)<br/>FLY › RETREAT › FREEZE › GROOM › WALK / STAND"]
-    L6["<b>6 · Gövde</b> (fly.py, render.py)<br/>yön, hız, yürüyüş, duvardan sekme, sprite"]
-    MB["<b>Mantar Gövdesi</b> (mushroom.py)<br/>KC → MBON, dopamin kapılı plastisite → değerlik"]
-    L0 --> L1 --> L2 --> L3 --> L4 --> L5 --> L6
-    L6 -. "duvara çarpma = ceza<br/>beslenme = ödül" .-> MB
-    MB -. "değerlik sürücüyü etkiler" .-> L1
-    L3 -. "tehdit / istek okuması" .-> MB
+flowchart LR
+  LOOM["LPLC2 + LC4<br/>looming boyutu + hızı"] --> GF["DNp01 Giant Fiber"] --> FLY["kalkış"]
+  LPC1["LPC1<br/>geri çekilme girdisi yer tutucusu"] --> MDN --> RET["geri yürüme"]
+  LPC1 -. baskılar .-> GF
+  LC10["LC10a / c-2 / d<br/>aynı taraf"] --> AOTU["AOTU025 (uyarır)<br/>AOTU019 (karşı yanı ketler)"] --> DNA["DNa02"] --> TURN["dönüş"]
+  TOUCH["baş kılları +<br/>Johnston organı C/E"] --> AD["aDN1 / aDN2"] --> GRM["temizlenme"]
+  TOUCH -. baskılar .-> GF
 ```
 
-## Duyudan motora bağlantılar
+Hangi girdinin hangi çıkışı sürdüğü literatürden varsayılmadı, **modelden okundu** (`tools/probe_inputs.py`,
+`probe_side.py`, `probe_combo.py`, `probe_touch.py`). 15.000 nöronluk katmanda tepki eğrileri (`brain.py`
+içinde alıntılanan ölçümler): **[ÖLÇÜLDÜ]**
 
-| İmleç / dünya uyaranı | Duyu nöronları | Motor çıktısı | Davranış | Kaynak |
+| Köprü | Girdi hızı → çıktı hızı |
+|---|---|
+| LPLC2 + LC4 → GF | 6 Hz → 15 Hz · 20 Hz → 63 Hz · 80 Hz → 200 Hz |
+| LPC1 → MDN | 12 Hz'e kadar → yaklaşık 0 · 20 Hz → 15 Hz · 30 Hz → 26 Hz |
+| LC10 (bir yan) → aynı yan DNa02 | 10 Hz → 24 Hz · 20 Hz → 79 Hz (bkz. [§5.3](Davranış#53-sol-yatkınlık-bulgu-neden-çözümler): iki yan eşit değil) |
+| LPC1 → GF (baskılama) | LPC1 20 Hz iken kalkış için 20 Hz ve üstü LPLC2/LC4 gerekir |
+| Dokunma → aDN1/aDN2 | 25 Hz → yaklaşık 0 · 50 Hz → yaklaşık 5 Hz · 100 Hz → 25–40 Hz; GF'yi de baskılar |
+
+Sonuç: geri çekilme girdisi 20 Hz'de doyar; yani **geri çekilme kabaca 2 /sn genişlemeden başlar, kalkış ancak
+looming güçlüyse kazanır (güvenilir biçimde yaklaşık 7 /sn'den; spike-olay yolu 4 /sn civarında ateşlemeye başlar)**.
+
+## 3.5 Hangisi bağlantı, hangisi tasarım
+
+`94a2925` anında değerlendirme; 2026-10-07 motor aşamaları incelemesinin genişletilmişi. **B** = spike'larla
+hesaplanan, **T** = elle yazılmış, **K** = karışık (girdi tasarım, yayılım bağlantı).
+
+| Eylem | Girdi | Devrede | Karar / okuma | Gövde |
 |---|---|---|---|---|
-| Yaklaşma hızı (looming) | LPLC2 (boyut) + LC4 (hız) | DNp01 (Giant Fiber) | Kaçış kalkışı | Ache 2019; von Reyn 2017 |
-| Yaklaşma hızı (yumuşak) | LPC1 (işlevsel vekil) | MDN | Geri yürüme | Bidaye 2014 |
-| Yön ve yakınlık | LC10a/c-2/d (aynı taraf) | DNa02 (aynı taraf) | Yönlendirme dönüşü | Rayshubskiy ve ark. 2025 |
-| Hareketlilik kaydırıcısı | Tonik akım | DNp09 / P9 | İleri yürüme | Bidaye 2020 |
-| Baş üzerinde gezinme / dokunma | Baş kılları (BM_*) + JO-C/E | DNg62 (aDN1) + DNge078 (aDN2) | Baş ve anten temizliği | Hampel 2015; Shiu 2024 |
-| Açlık | Metabolik açık, tonik sürücü | DNp09 | Aşırı hareketlilik, yiyecek arama | Krashes 2009 |
-| Duvar çarpması | Kenar etkisi | PPL1 dopaminerjik küme | Caydırıcı koşullanma | Claridge-Chang 2009 |
-
-Sinaptik ağırlıklar `işaret × sinaps sayısı × 0,275 mV` şeklindedir (Shiu ve ark. 2024 tüm-beyin LIF modelinin sabitleri); nöronlar tam üstel sönümle ve 1,8 ms sinaptik gecikmeyle bütünleştirir.
-
-## Motor çözümleme
-
-- **Kalkış bir olaydır, hız değil.** Gerçek sinekte bir ya da iki Giant Fiber ateşlemesi sıçramayı tetikler. 10 ms'lik pencerede iki GF ateşlemesi (`BrainSpec.gf_event_spikes`) durumu hemen `FLY`'a çevirir; 80 ms'lik üstel süzülmüş hız çıkış koşulu olarak çalışır.
-- **Donma mühendislik kuralıdır**, bir nöron değil: yaklaşma 0,7/s'yi aşar ama kaçış ya da geri çekilme tetiklenmezse sinek, genişleme 0,3/s altına inene kadar en az 1,2 s donar.
-- **Kaçış yönü** imleç yönünün tersidir (DNp02 / DNp11 yanal LC4 eğimini kodlar).
-- **Sol–sağ simetrileştirme** Devre sekmesinden açılabilir: FlyWire gerçek asimetrileri olan tek bir beyindir; simetrik mod sol ve sağ ağırlıkların ortalamasını alır.
-
-15 bin katmanda ölçülen kalkış gecikmesi (`tools/latency.py`, 8 tohum): 20/s genişlemede 8 ms, 10/s'de 14 ms, eşik yaklaşık 4/s.
-
-## İndirgenmiş konnektom katmanları
-
-Çalışan bir beyin çoğunlukla sessizdir; hiçbir eğitim protokolünde ateşlemeyen nöronlar çıktıyı değiştirmeden atılabilir. Nöronlar eğitim girdileri boyunca toplam ateşleme sayısına göre sıralanır (girdi ve çapa nöronları her zaman tutulur); *N* katmanı ilk *N* nöronu tutar.
-
-Intel Core i5-10300H, tek çekirdek, dt = 0,5 ms; hata, 138.639 nöronluk tam konnektoma göredir:
-
-| Nöron | Kalkış (GF) hatası | Geri çekilme (MDN) hatası | Yönlendirme (DNa02) hatası | DN korelasyonu | Hız ort. / en kötü |
-|---:|---:|---:|---:|---:|---:|
-| 2.000 | %29 | %75 | %98 | 0,743 | ×65 / ×28 |
-| 5.000 | %13 | %20 | %23 | 0,993 | ×27 / ×7,0 |
-| 10.000 | %9 | %6 | %10 | 0,997 | ×20 / ×4,4 |
-| **15.000 (varsayılan)** | **%0,6** | **%5,4** | **%0,8** | **0,999** | **×11 / ×2,1** |
-| 20.000 | %0,1 | %0,5 | %1,2 | 1,000 | ×5,7 / ×1,7 |
-| 50.000 | %0 | %0 | %0,9 | 0,999 | ×4,0 / ×0,5 |
-| 138.639 (tam) | %0 | %0 | %0 | 1,000 | ×2,5 / ×0,4 |
-
-Hız sütunları makineye bağlıdır; `tools/fidelity.py` kendi CPU'nuz için yeniden ölçer.
-
-## Simülasyon motorları
-
-| Motor | Nerede | Not |
-|---|---|---|
-| `LIFEngine` | CPU, Numba | Olay güdümlü: maliyet ağ boyutuna değil, aktif ateşlemelere bağlı |
-| `ReferenceEngine` | CPU, NumPy | Birim testlerde kullanılan yoğun referans |
-| `WGPUEngine` | GPU, WebGPU | Vulkan / Metal / DirectX, CUDA gerekmez |
-
-Tam konnektomda gerçek zaman çarpanı (yüksek olan iyi):
-
-| Girdi yükü | CPU (Numba) | GTX 1650 (Vulkan) | Intel UHD (Vulkan) |
-|---|---:|---:|---:|
-| %10 retina @ 20 Hz | ×9–11 | ×12,8 | ×3,4 |
-| %50 retina @ 20 Hz | ×1,9 | ×13,7 | ×3,0 |
-| %100 retina @ 50 Hz | ×0,5 | ×9,1 | ×2,5 |
-| %100 retina @ 100 Hz | ×0,2–0,3 | ×7,0 | ×2,1 |
+| Yürümeye başlama | **T** DNp09'a sabit Poisson akımı × "Motility", artı koku ve öğrenilmiş istek | **B** yalnız dalgalanma ekler | **T** 400 ms ortalama, 3,5 / 2,0 Hz histerezis, 600 ms bekleme | **T** 70 px/sn |
+| Durma | yok: modelde durdurucu nöron yok | yok | **T** | hız 0 |
+| Dönme | **K** imleç yönü ve koku farkı LC10'a | **B** LC10 → AOTU025/AOTU019 → DNa02 | **B** `R − L` | **T** Hz başına 0,02 rad/sn, geçici filtre, rastgele gezinme |
+| Rastgele gezinme | yok | yok (modelde kendiliğinden aktivite yok) | yok | **T** rastgele sayılar |
+| Geri yürüme | **T** genişleme × 8 Hz → LPC1 **[YER TUTUCU]**; duvar çarpmaları | **B** LPC1 → MDN | **T** MDN > 5 Hz açılış, < 2 Hz kapanış | **T** −45 px/sn |
+| Donma | **T** looming genişlemesi | devreden okunmaz | **T** yumuşatılmış genişleme > 0,7 /sn | hız 0 |
+| Kalkış (kaçış) | **T** genişleme × 3 Hz → LPLC2/LC4 | **B** → GF | **B + T** 10 ms'de 2 GF spike'ı ya da hız > 15 Hz | **T** 420 px/sn |
+| Kalkış (yem, "uzun kip") | **T** kovalama isteği ≥ 1 olunca LPLC2/LC4'e 80 Hz | **B** aynı GF yolu | **T** | **T** |
+| Uçuş yönü | **K** LC10 sürücüsü | **B** DNa02 | **B** | **T** Hz başına 0,03 rad/sn |
+| İniş | yok | yok | **T** ≥ 180 ms ve GF < 3 Hz ve looming < 0,3, ya da 4,5 sn yorgunluk | |
+| Temizlenme | **T** imleç sineğin üstünde → baş dokunma hücrelerine 120 Hz | **B** → aDN1/aDN2 | **T** > 8 Hz, 800 ms | hız 0 |
+| Koku takibi | **T** anten farkı × 180 Hz → LC10 | **B** LC10 → DNa02 | **B** | yukarıdaki gibi |
+| Açlık | **T** enerji sayacı | yok | **T** koku ve ödül çarpanı | |
+| Öğrenme | **T** ipuçları | **T** oran modeli (ya da gerçek MB kablolaması) | **T** valence −1…+1 | ürkeklik, yürüme sürücüsü, yönlendirme kazancı ve işareti üzerinden |

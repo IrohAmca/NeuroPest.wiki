@@ -1,79 +1,92 @@
-# Architecture
+> Türkçe: [Mimari](Mimari)
 
-NeuroPest is split into three operating-system processes so that a heavy brain simulation can never freeze the transparent overlay on your desktop.
+## 2.1 Processes and data flow
+
+NeuroPest is three cooperating processes. The GUI never waits for the brain.
 
 ```mermaid
 flowchart LR
-    subgraph GUI["GUI process (PySide6 / Qt)"]
-        APP["app.py<br/>overlay · cursor · wall physics"]
-        FLY["fly.py<br/>kinematics · gait"]
-        MET["metabolism.py<br/>energy · hunger"]
-        PHE["pheromone.py<br/>odor field · antennae"]
-        CTL["control.py · tray.py<br/>control panel · tray icon"]
-        REN["render.py<br/>vector fly · skins"]
-    end
-    subgraph SIM["Engine worker process (runner.py)"]
-        BRN["brain.py<br/>stimulus → spikes<br/>spikes → behavior"]
-        ENG["engine/<br/>LIF: Numba CPU · WebGPU · NumPy ref"]
-        MBL["mushroom.py<br/>valence learning"]
-        VIS["visual.py · vision.py<br/>retinotopic detectors"]
-    end
-    subgraph CAP["Capture worker (capture.py)"]
-        BLT["GDI BitBlt<br/>480 × 480 grayscale"]
-    end
-    APP -- "stimulus slots<br/>(shared double array)" --> BRN
-    PHE --> APP
-    MET --> APP
-    BRN -- "state + telemetry<br/>(shared array)" --> APP
-    BLT -- "frame<br/>(shared memory)" --> VIS
-    VIS --> BRN
-    BRN <--> ENG
-    BRN <--> MBL
-    APP --> FLY --> REN
+  subgraph GUI["GUI process (Qt, about 60 Hz tick)"]
+    OV["Transparent click-through overlay"]
+    PH["Odor field and antennae"]
+    ME["Metabolism: energy and hunger"]
+    FL["Fly body: position, heading, walls"]
+  end
+  subgraph CAP["Capture process"]
+    BB["GDI BitBlt, 480x480 crop around the fly"]
+  end
+  subgraph ENG["Engine worker process (4 ms chunks)"]
+    EN["Sensory encoding: Poisson drive"]
+    NET[("LIF network, 15k to 138k neurons")]
+    RD["Readout: 80 ms smoothed DN rates and GF spike event"]
+    SM["State machine"]
+    MB["Mushroom-body valence layer, 50 ms step"]
+    EY["Vision detectors, 20 ms frames"]
+  end
+  OV --> FL
+  PH --> EN
+  ME --> EN
+  FL -->|"pose, cursor, stamp"| EN
+  BB -->|"shared memory"| EY
+  EY --> EN
+  EN --> NET --> RD --> SM
+  SM -->|"state, steer, telemetry"| FL
+  RD --> MB
+  MB -->|"valence"| EN
 ```
 
-## Why separate processes
-
-| Process | Owns | Talks to the others through |
+| Piece | Where | Facts |
 |---|---|---|
-| **GUI** | Qt event loop, transparent overlay, cursor sampling, fly physics, hunger, odor field, control panel, tray | A shared double array of input slots (latest value wins) and one for telemetry |
-| **Engine worker** | Brain: stimulus encoding, LIF engine, Mushroom Body, vision drive, motor decoding | Shared arrays; paces itself to wall-clock time |
-| **Capture worker** | Screen capture (only when *Screen Capture Vision* is on) | Zero-lock shared memory frame + metadata |
+| Overlay | `neuropest/app.py` | Frameless, translucent, click-through, always on top; inset by 1 px so Windows does not treat it as a fullscreen app and demote the taskbar (fixed in v0.5.2). Excluded from screen capture with `SetWindowDisplayAffinity(0x11)`, so the fly never sees itself. |
+| Tick | `app.py` `Overlay.tick` | 16 ms timer; physics `dt` clamped to 50 ms. |
+| Input to worker | `runner.py` | A shared array of 28 doubles, *latest value wins*. Every frame carries a `perf_counter` stamp so the worker measures the cursor's closing speed itself. |
+| Output from worker | `runner.py` | A shared array of 36 doubles: state index, DN rates, valence, dopamine, real-time factor, CPU, lag. |
+| Chunk size | `runner.py` | 4 ms (CPU) or 12 ms (GPU: a read-back costs about 1 ms regardless of size). |
+| Pacing | `runner.py` | Wall-clock paced; if the circuit is too heavy it falls behind, reports `lag_ms`, and drops a backlog beyond 0.25 s (slow motion instead of catching up). |
+| Restart | `runner.py` | Changing circuit, size, `dt` or hardware swaps the worker on a helper thread; each start gets fresh shared arrays. |
+| Capture | `capture.py` | Own process, zero-lock shared memory; 8 fps while the scene changes, 2 fps when static; ≈5 ms per frame; per-monitor DPI aware. |
+| Control window | `control.py` | Seven pages: Live Telemetry, Behaviour, Visual Input, Pheromones & Odor, Circuit & Hardware, Appearance, Learning & Memory. |
 
-The worker paces itself to wall-clock time. If the circuit is too heavy for the machine it falls behind and reports `lag_ms` and `rt` (real-time factor) in the telemetry; the fly then moves in slow motion instead of the UI hanging.
-
-## Module map
+## 2.2 Modules
 
 | Module | Role |
 |---|---|
-| `app.py` | Overlay window, per-frame loop, wall bounce, feeding, wiring GUI ↔ worker |
-| `brain.py` | `BrainSpec` stimulus→rate maps, Poisson drive on named neuron groups, behavior state machine |
-| `engine/` | `LIFEngine` (event-driven Numba), `ReferenceEngine` (dense NumPy oracle), `WGPUEngine` (WebGPU) |
-| `flywire.py` | Connectome loader, relevance ranking, reduced tiers, symmetrization |
-| `mushroom.py` | Kenyon cells → MBONs with dopamine-gated plasticity (RL layer) |
-| `vision.py` / `visual.py` / `eyebuild.py` | Funnel view, retinotopic detectors, projection-neuron receptive fields |
-| `capture.py` | Isolated screen capture worker |
-| `metabolism.py` | Energy budget and hunger drive |
-| `pheromone.py` | Odor sources, cursor scent, bilateral antennae sampling |
-| `fly.py` · `render.py` · `theme.py` | Kinematics and screen-edge physics, procedural sprites and skins, dark UI theme |
-| `states.py` | Behavior state constants (append, never reorder: the worker passes the *index*) |
+| `brain.py` | Glue: stimulus → Poisson drive on named groups; spikes → rates → behaviour state. Holds `BrainSpec` (per-circuit gains and thresholds), arousal, valence hooks, V_motor. |
+| `flywire.py` | FlyWire loader, named neuron groups, relevance ranking, tiers, left-right symmetrisation. |
+| `engine/` | `LIFEngine` (event-driven Numba CPU), `ReferenceEngine` (dense NumPy, the test oracle), `WGPUEngine` (WebGPU), `Network`, `LIFParams`. |
+| `vision.py`, `visual.py`, `visionparams.py`, `eyebuild.py`, `capture.py` | Visual front end ([§6](Vision)). |
+| `mushroom.py` | Learning layer ([§9](Reinforcement-Learning)), random model and real-wiring model. |
+| `metabolism.py`, `pheromone.py` | Hunger ([§7](Hunger-and-Metabolism)) and odor field ([§8](Pheromone-and-Olfaction)). |
+| `fly.py` | Kinematics, wall physics, multi-monitor play area. |
+| `render.py`, `theme.py`, `tray.py`, `mb_view3d.py`, `mb_geometry.py` | Sprites and skins, UI theme, tray icon, 3D mushroom-body viewer. |
+| `toy_circuit.py` | 146-neuron hand-built fallback (LOOM 40, VIS 40, GF 6, WALK 30, REST 30) used when the connectome is not installed. |
 
-## Behavior states and precedence
+## 2.3 Data pipeline
 
-Higher states interrupt lower ones immediately; transitions have minimum durations and hysteresis to avoid jitter.
+Raw files (not in git): `Connectivity_783.parquet` (100.8 MB) and `Completeness_783.csv` from the Shiu et al.
+packaging, plus `Supplemental_file1_neuron_annotations.tsv` (Schlegel et al.). `tools/build_flywire.py` writes
+`data/circuits/flywire_v783.npz` (≈125 MB) and a per-tier cache; `build_eye.py`, `build_mushroom.py`,
+`fidelity.py` write the eye, mushroom and tier tables. The packaged Windows app downloads and builds the
+connectome on first launch (about 135 MB). Per-tier `.npz` files load in about 20 ms instead of 0.8 s from the full
+cache. **[MEASURED]**, commit `53f1d0d`.
 
-1. **FLY** (escape takeoff)
-2. **RETREAT** (backward walking)
-3. **FREEZE**
-4. **GROOM**
-5. **WALK** / **STAND**
+## 2.4 Stack
 
-## Circuit choices
+Python 3.13 (pinned: all Numba timings were taken on it), PySide6, NumPy/SciPy, Numba, `wgpu`; built with `uv`;
+PyInstaller for the Windows release; CI runs the pytest suite on Windows. Code licence PolyForm Noncommercial 1.0.0;
+FlyWire data **CC BY-NC 4.0** (an earlier README said CC BY 4.0, corrected in `bb00fea`).
 
-- **Toy circuit** (146 neurons): hand-built, runs anywhere, no download.
-- **FlyWire v783 tiers**: the full 138,639-neuron connectome reduced to the top *N* neurons by activity ranking. The default tier is **15,000 neurons**, which matches the full brain closely ([details](Neural-Layers#reduced-connectome-tiers)).
-- **Compute**: Auto / CPU / GPU. *Auto* sends circuits of 50,000+ neurons to the GPU and keeps smaller ones on the CPU.
 
-![Circuit and hardware settings](images/ui-circuit.png)
+## Screenshots
 
-*The control panel, rendered offscreen with a fake engine: the numbers are placeholders, the layout is real.*
+![Live telemetry page](images/ui-live-telemetry.png)
+
+*Control panel rendered offscreen with a fake engine: the layout is real, the numbers are placeholders.*
+
+![Circuit and hardware page](images/ui-circuit.png)
+
+*Control panel rendered offscreen with a fake engine: the layout is real, the numbers are placeholders.*
+
+![Tray menu](images/ui-tray-menu.png)
+
+*Tray menu.*
