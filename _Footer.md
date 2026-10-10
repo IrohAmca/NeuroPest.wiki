@@ -1,0 +1,1 @@
+NeuroPest code: PolyForm Noncommercial 1.0.0 · Connectome data: FlyWire v783, CC BY-NC 4.0 (Dorkenwald et al. 2024; Schlegel et al. 2024; Shiu et al. 2024) · [Data and Attribution](Data-and-Attribution) · [Veri ve Atıf](Veri-ve-Atıf)
